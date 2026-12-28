@@ -3,6 +3,9 @@
 #include <ctime>
 #include <cmath>
 #include <cstdio>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 #include <cstring>
 #include <algorithm>
 #include <fstream>
@@ -83,7 +86,13 @@ int main(int argc,char**argv){
       // Thread CPU time, not wall clock: excludes VM preemption stalls
       // that are not DSP cost. Wall-clock worst on this shared VM was
       // ~28 ms from scheduling alone; p99/worst below are CPU time.
+#if defined(_WIN32)
+      auto cpu_now=[](){FILETIME c,e,k,u;GetThreadTimes(GetCurrentThread(),&c,&e,&k,&u);
+        auto q=[](const FILETIME&f){return (uint64_t(f.dwHighDateTime)<<32)|f.dwLowDateTime;};
+        return double(q(k)+q(u))*1e-7;};
+#else
       auto cpu_now=[](){timespec ts;clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts);return ts.tv_sec+ts.tv_nsec*1e-9;};
+#endif
       double worst_us=0; std::vector<double> times; times.reserve(blocks);
       double t0=cpu_now();
       for(int b=0;b<blocks;b++){
