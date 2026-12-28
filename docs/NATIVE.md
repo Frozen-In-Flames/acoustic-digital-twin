@@ -103,7 +103,12 @@ stored in this repo and none should be committed.
 
 ## Status
 
-Scaffolding, permissions, sync, and unsigned CI: done. Signed builds,
+Scaffolding, permissions, sync, and unsigned CI: done. Verified
+2026-12-28: Native (unsigned) run 52300470579 green end to end —
+`android-debug` (1m41s, unsigned debug APK artifact) and
+`ios-unsigned` (1m34s, unsigned iOS Simulator build,
+`CODE_SIGNING_ALLOWED=NO`). That is compile proof only; no signed
+build, device run, or store submission. Signed builds,
 store records, TestFlight, and Play tracks: **not started**, gated on
 the steps above. Real-device mic/array behavior in the wrapper is
 UNVERIFIED until a signed build runs on Aries's iPhone.
