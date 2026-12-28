@@ -11,6 +11,7 @@ a reliable estimate, it reports **Insufficient data** and falls back to a
 generic damped tail instead of inventing geometry.
 
 Live playable app: https://frozen-in-flames.github.io/acoustic-digital-twin/
+Robotics acoustic-perception mode (simulation): https://frozen-in-flames.github.io/acoustic-digital-twin/robotics.html
 
 ## Playable first
 
@@ -25,6 +26,25 @@ permission-gated microphone), impulse-response WAV export, and model JSON
 export are one tap away. Backend inspection — STFT spectrogram, per-band RT60
 table with provenance, reflection table, method and limits — is behind the
 **Inspect** toggle, closed by default.
+
+## Robotics mode — drones and other robotics
+
+The same echo physics is a robot perception sense. The robotics mode is a
+playable **simulation** (no real drone, flight hardware, or microphone array
+verified): drag a drone in a room, it emits chirp pulses, estimates wall and
+obstacle range/bearing from echo delay/level/ITD, builds a log-odds
+occupancy map, localizes an external sound source by 4-mic TDOA, and fuses
+acoustic 360° mapping with a forward lidar/sonar range sector and an IMU
+motion prior. Motor and wind noise sliders drive it into an honest
+**Insufficient data** state where the map stops updating instead of
+inventing walls. Seeded evaluation (`node eval/robotics-eval.mjs --seed
+20261228`, [eval/ROBOTICS-RESULTS.md](eval/ROBOTICS-RESULTS.md)): fused map
+IoU beats acoustic-only and lidar-only in every layout with reflectors
+(studio 0.51 vs 0.47 / 0.44); range MAE 0.037 m and bearing MAE 0.8° in
+quiet conditions; anechoic, open-field, motor-noise, and wind cases all
+collapse to insufficient data. Where it helps, hard limits (motor
+self-noise, Doppler, wind, single-mic ambiguity, multipath), and the
+offline multimodal state-vector interface: [docs/ROBOTICS.md](docs/ROBOTICS.md).
 
 ## Architecture
 
@@ -87,9 +107,11 @@ Reproduce: `cd eval && python3 -m unittest discover -s tests -v && python3 evalu
 
 ## Tests
 
-- Web logic: 12/12 (`cd web && node --test`) — known-RT60 recovery within
+- Web logic: 23/23 (`cd web && node --test`) — known-RT60 recovery within
   20%, blind estimate within 35%, sweep deconvolution within 25%,
-  silence/noise → insufficient.
+  silence/noise → insufficient; robotics chirp pulse compression, motor
+  harmonic cancellation, TDOA localization, occupancy IoU, fusion beating
+  single senses, confidence collapse under noise.
 - C++: 3 CTest suites, 589 checks, 0 failures; 0 allocations across 400
   `process()` calls including crossfade; click test max delta 1.24× steady.
   Clean under ASan/UBSan.
@@ -139,7 +161,7 @@ device buffering is not visible to the page.
 web/    playable app (vanilla JS + Web Audio, no runtime CDN)
 cpp/    C++17 core, CLI, ONNX skeleton, plugin wrapper (off by default)
 eval/   synthetic-room generator + evaluation suite + RESULTS.md
-docs/   patent research notes
+docs/   patent research notes, robotics perception notes
 proof/  screenshots, rendered A/B audio, model JSONs
 ```
 

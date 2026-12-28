@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Acoustic Digital Twin — Robotics acoustic perception (simulation)</title>
+<meta name="description" content="Playable simulation of drone/robot acoustic perception: chirp echoes, occupancy mapping, microphone-array source localization, acoustic + lidar + IMU fusion, honest confidence. Simulation only, no flight hardware.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230b0e12'/%3E%3Ccircle cx='8' cy='8' r='2.4' fill='%234fd8e8'/%3E%3Ccircle cx='8' cy='8' r='5.5' fill='none' stroke='%23ffb454'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1>Acoustic Digital Twin</h1>
+    <p>Robotics acoustic perception · simulation only · no drone, no flight hardware</p>
+  </div>
+  <nav class="modeNav" aria-label="Mode">
+    <a href="index.html">Room instrument</a>
+    <a href="robotics.html" class="active" aria-current="page">Robotics</a>
+  </nav>
+  <button id="inspectToggle" class="ghost" aria-expanded="false" aria-controls="inspect">Inspect</button>
+</header>
+
+<main class="layout">
+  <section class="stage" aria-label="Robotics simulation view">
+    <canvas id="simCanvas" tabindex="0" aria-label="Top-down room. Drag the drone and the external sound source. Arrow keys move the drone, Q and E turn it."></canvas>
+    <div class="chip" id="stateChip" role="status">Simulation · drag the drone, watch the map form</div>
+    <div class="stageHud">
+      <button id="patrolBtn" class="play" aria-pressed="true">⏸ Patrol</button>
+      <button id="pulseBtn">Pulse now</button>
+      <div class="readout" id="readout">—</div>
+    </div>
+    <div class="legend"><span class="dot lis"></span>Drone <span class="dot src"></span>Sound source <span class="swatch"></span>Estimated map</div>
+  </section>
+
+  <aside class="rail" aria-label="Controls">
+    <section class="panel">
+      <h2>Senses</h2>
+      <p class="note">Toggle senses and watch what each one can and cannot see. Acoustic hears 360° but soft surfaces return weak echoes; the range channel is precise in a forward sector and blind to the glass-like panel; the IMU prior steadies pose.</p>
+      <label class="check"><input type="checkbox" id="senseAcoustic" checked> Acoustic chirp echoes (360°)</label>
+      <label class="check"><input type="checkbox" id="senseLidar" checked> Lidar / sonar range sector</label>
+      <label class="check"><input type="checkbox" id="senseImu" checked> IMU motion prior</label>
+      <label class="check"><input type="checkbox" id="senseTdoa" checked> Mic-array source localization (TDOA)</label>
+      <label class="check"><input type="checkbox" id="showTruth" checked> Show ground-truth outlines (simulation)</label>
+    </section>
+
+    <section class="panel">
+      <h2>Noise — the honest part</h2>
+      <label class="row">Motor self-noise <output id="motorOut"></output>
+        <input id="motorDb" type="range" min="-30" max="18" step="1" value="-18">
+      </label>
+      <label class="row">Wind noise <output id="windOut"></output>
+        <input id="windDb" type="range" min="-36" max="18" step="1" value="-24">
+      </label>
+      <label class="check"><input type="checkbox" id="cancelMotor" checked> Motor harmonic cancellation (approximation)</label>
+      <p class="note">Push the noise up. Detections thin out, confidence falls, and the state becomes <strong>Insufficient data</strong> — the map stops updating instead of inventing walls.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Layout</h2>
+      <div class="presets" role="group" aria-label="Layout presets">
+        <button data-layout="studio" class="active">Studio</button>
+        <button data-layout="warehouse">Warehouse</button>
+        <button data-layout="anechoic">Anechoic</button>
+        <button data-layout="openField">Open field</button>
+      </div>
+      <p class="note">Anechoic and open field are failure layouts on purpose: little or nothing returns an echo, and the estimator must admit it.</p>
+      <div class="btnGrid">
+        <button id="resetMap">Reset map</button>
+        <button id="exportState">Export perception state (.json)</button>
+      </div>
+      <div id="simResult" class="result" role="status">Simulation running. No real drone, microphone array, or flight hardware is connected.</div>
+    </section>
+  </aside>
+</main>
+
+<section id="inspect" class="inspect" hidden aria-label="Inspection">
+  <div class="inspectGrid">
+    <div>
+      <h2>Method</h2>
+      <div class="method">
+        <p><strong>Chirp echoes:</strong> linear chirp, matched-filter pulse compression, peak detection with parabolic sub-sample lag; range = c·t/2. Bearing from beam direction and inter-mic time difference. Echo strength falls with spreading loss and surface absorption, so soft furnishings are genuinely harder to hear than walls.</p>
+        <p><strong>Occupancy map:</strong> log-odds grid. Each beam clears free space along its ray and marks occupied at its endpoint, weighted by detection confidence. Unknown cells are never claimed occupied.</p>
+        <p><strong>Source localization:</strong> 4-microphone array, TDOA least-squares over the room, fused with a received-level range estimate because a small array fixes bearing far better than range. Timing jitter grows with motor and wind noise; confidence admits the degradation.</p>
+        <p><strong>Fusion:</strong> acoustic 360° mapping + precise forward range sector + IMU complementary-filter pose prior. Each sense covers another's blind spot; the evaluation in the repo measures map IoU for acoustic-only, lidar-only, and fused over the same trajectory.</p>
+        <p><strong>Motor-noise cancellation</strong> fits and subtracts a harmonic series at the rotor fundamental. Real rotors drift and modulate under load; this is a documented approximation with measured, limited gain.</p>
+        <p><strong>Hard limits:</strong> motor self-noise is the dominant problem on real multirotors; Doppler from drone motion shifts echo frequency; wind is broadband and nonstationary; a single microphone cannot resolve bearing; multipath creates ghost reflectors; absorption estimates confound material with angle and distance. None of that is solved here — it is modeled so the failure is visible.</p>
+      </div>
+      <h2>Where this helps robotics</h2>
+      <div class="method">
+        <p>GPS-denied indoor mapping and obstacle proximity where cameras fail in darkness, dust, or glare; material and absorption estimation from echo level and decay; sound-source localization for voices, leaks, and machinery anomaly listening; and sonar kinship underwater, where acoustics is the only long-range sense a multi-environment drone has. The perception state exports in the offline multimodal state-vector shape (valence, tempo, and warmth stay null — acoustics does not imply them).</p>
+      </div>
+    </div>
+    <div>
+      <h2>Live estimates (simulation truth shown for scoring)</h2>
+      <div id="liveStats" class="note">—</div>
+      <h3>Latest echoes</h3>
+      <table id="echoTable"><thead><tr><th>Bearing</th><th>Range</th><th>SNR</th><th>Conf</th></tr></thead><tbody></tbody></table>
+      <h3>Evaluation summary (seeded, synthetic)</h3>
+      <div id="evalSummary" class="note">Loading eval summary…</div>
+      <p class="note">Full tables: <code>eval/ROBOTICS-RESULTS.md</code> in the repo. Reproduce with <code>node eval/robotics-eval.mjs --seed 20261228</code>. Synthetic-world numbers, not real-room or real-drone validation.</p>
+    </div>
+  </div>
+</section>
+
+<footer class="foot">Simulation only · vanilla JS · estimator unit-tested (<code>node --test</code>) · no runtime CDN</footer>
+<script type="module" src="robotics-app.js"></script>
+</body>
+</html>
