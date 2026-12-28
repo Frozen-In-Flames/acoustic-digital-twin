@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Acoustic Digital Twin — self-calibrating room model</title>
+<meta name="description" content="Playable hybrid acoustic model: image-source early reflections plus octave-band late reverberation, calibrated from ordinary recordings with an explicit confidence estimate.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230b0e12'/%3E%3Ccircle cx='5' cy='5' r='2.4' fill='%23ffb454'/%3E%3Ccircle cx='11' cy='11' r='2.4' fill='%234fd8e8'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1>Acoustic Digital Twin</h1>
+    <p>Hybrid room model · early reflections + band RT60 · self-calibrating</p>
+  </div>
+  <button id="inspectToggle" class="ghost" aria-expanded="false" aria-controls="inspect">Inspect</button>
+</header>
+
+<main class="layout">
+  <section class="stage" aria-label="Room view">
+    <canvas id="roomCanvas" tabindex="0" aria-label="Top-down room. Drag the source and listener. Press S or L to select, arrow keys to move."></canvas>
+    <div class="chip" id="confidenceChip" role="status">Model: preset room · confidence — (not calibrated)</div>
+    <div class="stageHud">
+      <button id="playBtn" class="play" aria-pressed="false">▶ Play source</button>
+      <div class="readout" id="readout">— m · direct — ms · RT60 — s</div>
+    </div>
+    <div class="legend"><span class="dot src"></span>Source <span class="dot lis"></span>Listener <span class="swatch"></span>1st-order reflection paths</div>
+  </section>
+
+  <aside class="rail" aria-label="Controls">
+    <section class="panel">
+      <h2>Built-in source</h2>
+      <p class="note">Procedural beat, bass and keys. No microphone or file needed. Audio starts on Play.</p>
+      <label class="row">Tempo <output id="tempoOut">92 BPM</output>
+        <input id="tempo" type="range" min="60" max="140" step="1" value="92">
+      </label>
+      <label class="row">Key
+        <select id="keySel">
+          <option value="0" selected>A minor</option>
+          <option value="3">C minor</option>
+          <option value="5">D minor</option>
+          <option value="7">E minor</option>
+          <option value="-2">G minor</option>
+        </select>
+      </label>
+      <label class="row">Room mix <output id="mixOut">55%</output>
+        <input id="mix" type="range" min="0" max="100" step="1" value="55">
+      </label>
+      <label class="row">Decay trim <output id="trimOut">1.00×</output>
+        <input id="trim" type="range" min="40" max="220" step="5" value="100">
+      </label>
+    </section>
+
+    <section class="panel">
+      <h2>Room</h2>
+      <div class="presets" role="group" aria-label="Room presets">
+        <button data-preset="booth">Booth</button>
+        <button data-preset="studio" class="active">Studio</button>
+        <button data-preset="hall">Hall</button>
+        <button data-preset="cathedral">Cathedral</button>
+      </div>
+      <label class="row">Width <output id="wOut"></output><input id="roomW" type="range" min="1.6" max="24" step="0.1"></label>
+      <label class="row">Depth <output id="dOut"></output><input id="roomD" type="range" min="1.6" max="40" step="0.1"></label>
+      <label class="row">Height <output id="hOut"></output><input id="roomH" type="range" min="2.1" max="20" step="0.1"></label>
+      <label class="row">Absorption <output id="aOut"></output><input id="roomA" type="range" min="3" max="90" step="1"></label>
+      <p class="note">Shoebox geometry, specular reflections only. Drag source/listener in the room; early reflections, stereo image and decay update live.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Calibration</h2>
+      <p class="note">Estimate band RT60 from a recording. If the recording does not expose a decay, the result is <strong>Insufficient data</strong> and the current model is kept — geometry is never invented.</p>
+      <div class="btnGrid">
+        <button id="clapBtn">Synthetic clap → estimate back</button>
+        <button id="sweepGenBtn">Generated sweep response → estimate</button>
+        <button id="sweepPlayBtn">Play sweep (excite a real room)</button>
+      </div>
+      <label class="row">Recording type
+        <select id="recKind">
+          <option value="ordinary" selected>Ordinary recording (speech / music)</option>
+          <option value="impulse">Impulse / clap recording</option>
+          <option value="sweep">Sweep response recording</option>
+        </select>
+      </label>
+      <div class="btnGrid">
+        <label class="fileBtn">Upload recording<input id="fileInput" type="file" accept="audio/*" hidden></label>
+        <button id="micBtn" aria-pressed="false">● Record microphone</button>
+      </div>
+      <p class="note">Microphone is permission-gated and only used after you press record. Sweep playback is loud by nature; level is capped at −12 dBFS.</p>
+      <div id="calibResult" class="result" role="status">Not calibrated yet. Preset model in use.</div>
+      <button id="resetCalib" class="ghost small" hidden>Discard calibration, back to preset model</button>
+    </section>
+
+    <section class="panel">
+      <h2>Export</h2>
+      <div class="btnGrid">
+        <button id="exportIr">Impulse response (.wav)</button>
+        <button id="exportJson">Model (.json)</button>
+      </div>
+      <p class="note">IR is rendered offline from the current model (direct + early + late, stereo, 48 kHz).</p>
+    </section>
+  </aside>
+</main>
+
+<section id="inspect" class="inspect" hidden aria-label="Inspection">
+  <div class="inspectGrid">
+    <div>
+      <h2>Spectrogram — last calibration signal</h2>
+      <canvas id="spectro" width="720" height="300"></canvas>
+      <p class="note" id="spectroNote">Model impulse response shown until a calibration signal is analyzed. Log frequency, 60 Hz–16 kHz.</p>
+      <h2>Method</h2>
+      <div class="method">
+        <p><strong>Early field:</strong> image-source reflections (order 1–2) from shoebox dimensions. Each reflection is a smoothed delay/gain/pan/lowpass path, recomputed on drag. No diffraction, furniture, or non-rectangular geometry is modeled.</p>
+        <p><strong>Late field:</strong> stereo decorrelated octave-band noise (125 Hz–8 kHz), each band decaying at its own RT60, rendered into a generated impulse response for a ConvolverNode. On change, a new IR is crossfaded in (debounced ~300 ms), so during a fast drag the late field briefly lags position while direct + early paths track continuously.</p>
+        <p><strong>Impulse / sweep estimation:</strong> Schroeder backward-integrated energy decay per octave band, T30 (−5…−35 dB) or T20 regression. Sweep responses are deconvolved by regularized spectral division first.</p>
+        <p><strong>Blind estimation (ordinary recordings):</strong> decay-offset segments in per-band energy envelopes are regressed (dB/s → RT60). Requires audible offsets into quiet. Early reflections are not identifiable from ordinary recordings and are never claimed from them; measured reflection peaks from impulse/sweep data are reported as delays/path differences, not mapped to invented walls.</p>
+        <p><strong>Confidence:</strong> combines decay-fit R², band coverage, dynamic range / segment count and cross-segment consistency. Below threshold the state is Insufficient data and the prior model stays in place.</p>
+        <p><strong>Unproven / limits:</strong> Sabine RT60 and a single absorption coefficient are approximations; real rooms are modal at low frequencies and non-diffuse. Headphone stereo pan is not binaural HRTF. Calibration accuracy on real rooms is unproven until measured against a known space.</p>
+      </div>
+    </div>
+    <div>
+      <h2>Model parameters</h2>
+      <div id="paramSummary" class="note"></div>
+      <h3>Octave-band RT60</h3>
+      <table id="bandTable"><thead><tr><th>Band</th><th>RT60 (s)</th><th>Source</th></tr></thead><tbody></tbody></table>
+      <h3>Early reflections (image-source)</h3>
+      <table id="reflTable"><thead><tr><th>Path</th><th>Delay</th><th>Gain</th><th>Azimuth</th></tr></thead><tbody></tbody></table>
+      <h3>Measured reflection peaks</h3>
+      <div id="measuredRefl" class="note">None measured. Run an impulse or sweep calibration.</div>
+      <h3>Analysis details</h3>
+      <div id="analysisDetails" class="note">No analysis yet.</div>
+      <h3>Latency / CPU</h3>
+      <div id="latencyNote" class="note">Audio context starts on first Play. Latency is reported from the browser, not assumed.</div>
+    </div>
+  </div>
+</section>
+
+<footer class="foot">Vanilla JS + Web Audio · no runtime CDN · model logic unit-tested (<code>node --test</code>)</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>
