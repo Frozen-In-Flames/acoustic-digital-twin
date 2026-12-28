@@ -253,10 +253,10 @@ int main(){
   {
     WavData w; w.sample_rate=48000; w.channels=2; w.left.resize(4800); w.right.resize(4800);
     for(int i=0;i<4800;i++){w.left[i]=float(0.5*std::sin(i*0.1));w.right[i]=float(0.25*std::cos(i*0.1));}
-    std::string err; CHECK(write_wav16("/tmp/at_test.wav",w,err),"wav write");
-    WavData back; CHECK(read_wav("/tmp/at_test.wav",back,err),"wav read");
+    std::string err; CHECK(write_wav16("at_test.wav",w,err),"wav write");
+    WavData back; CHECK(read_wav("at_test.wav",back,err),"wav read");
     CHECK(back.channels==2&&back.left.size()==4800,"wav shape");
-    CHECK(near(back.left[100],w.left[100],0.001f),"wav sample value");
+    CHECK(back.left.size()>100&&near(back.left[100],w.left[100],0.001f),"wav sample value");
     AcousticModel m; m.insufficient_data=false; m.confidence=0.77f; m.rt60_s[2]=1.23f;
     m.early[1]={12.5f,0.33f,-0.4f,0.1f}; m.source={1,2,3};
     AcousticModel m2; CHECK(model_from_json(model_to_json(m),m2,err),"json parse");
