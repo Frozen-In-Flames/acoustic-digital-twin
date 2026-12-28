@@ -1,0 +1,12 @@
+{
+  "appId": "com.sunsitevr.acoustictwin",
+  "appName": "Acoustic Twin",
+  "webDir": "../web",
+  "server": {
+    "iosScheme": "capacitor",
+    "androidScheme": "https"
+  },
+  "ios": {
+    "contentInset": "automatic"
+  }
+}

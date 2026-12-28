@@ -140,7 +140,10 @@ built-in mic) and may resample; Chrome on desktop can grant multi-channel
 USB devices when `channelCount` is requested as ideal with processing
 off, which is what this page requests. The granted-settings readout is
 the ground truth either way — the UI never claims an array the browser
-did not grant.
+did not grant. The Capacitor native wrapper ([NATIVE.md](NATIVE.md),
+prepared up to the submission gate, nothing submitted) is the path past
+those limits: true multi-channel capture where hardware offers it and
+background sensor access, subject to platform APIs and store review.
 
 ### Shared contract and fusion
 

@@ -1,0 +1,21 @@
+{
+  "name": "acoustic-twin-native",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Capacitor native wrapper for the Acoustic Digital Twin web build (room instrument + robotics ping + perception).",
+  "scripts": {
+    "sync": "cap sync",
+    "add:ios": "cap add ios",
+    "add:android": "cap add android",
+    "open:ios": "cap open ios",
+    "open:android": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.2.1",
+    "@capacitor/core": "9.2.1",
+    "@capacitor/ios": "9.2.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.2.1"
+  }
+}

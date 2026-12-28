@@ -51,7 +51,9 @@ All three surfaces (room instrument, robotics simulation, live mic) emit
 `acoustic-measurement/1` contract frames
 ([docs/MEASUREMENT-CONTRACT.md](docs/MEASUREMENT-CONTRACT.md)) feeding the
 offline multimodal fusion through one adapter, proven end to end in CI by
-`web/integration.test.js`.
+`web/integration.test.js`. Native distribution (Capacitor wrapper,
+permissions declared, unsigned CI, submission gated on Aries's word):
+[docs/NATIVE.md](docs/NATIVE.md).
 
 ## Architecture
 
