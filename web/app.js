@@ -13,6 +13,7 @@ import {
   exponentialSweep, convolve, analyzeRecording, encodeWAV, stftMagnitude,
   mulberry32,
 } from "./model.js";
+import { frameFromRoomAnalysis } from "./measurement-contract.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -512,6 +513,19 @@ function setConfidenceChip(text, cls = "") {
 
 function applyAnalysis(result, label) {
   state.lastAnalysis = { ...result, label };
+  // Shared measurement contract (acoustic-measurement/1): every calibration
+  // analysis emits a timestamped, confidence-bearing contract frame.
+  state.lastContractFrame = frameFromRoomAnalysis({
+    t: Date.now(),
+    bands: (result.bands ?? []).map((b) => ({
+      hz: b.hz, rt60: b.rt60 ?? null,
+      confidence: b.rt60 != null ? result.confidence : 0,
+      filled: b.rt60 == null,
+    })),
+    confidence: result.confidence ?? 0,
+    source: /synthetic|generated/i.test(label) ? "simulation"
+      : /microphone/i.test(label) ? "live-mic" : "file",
+  });
   const box = $("calibResult");
   if (result.sufficient) {
     const sabine = sabineRT60Bands(state.room, state.absorption);
@@ -715,6 +729,7 @@ $("exportJson").addEventListener("click", () => {
     })),
     decayTrim: state.trim, roomMix: state.mix,
     confidence: state.confidence,
+    measurementContractFrame: state.lastContractFrame ?? null,
     calibration: state.lastAnalysis
       ? { label: state.lastAnalysis.label, sufficient: state.lastAnalysis.sufficient, reason: state.lastAnalysis.reason }
       : null,

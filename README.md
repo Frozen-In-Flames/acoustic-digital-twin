@@ -30,8 +30,10 @@ table with provenance, reflection table, method and limits — is behind the
 ## Robotics mode — drones and other robotics
 
 The same echo physics is a robot perception sense. The robotics mode is a
-playable **simulation** (no real drone, flight hardware, or microphone array
-verified): drag a drone in a room, it emits chirp pulses, estimates wall and
+playable **simulation** plus a live phone mode (**Ping my room**: phone
+speaker chirps, phone mic hears echoes, movement builds the map; mono
+honestly labeled, range yes and instant bearing no; real iPhone mic/array
+unverified until played on device): drag a drone in a room, it emits chirp pulses, estimates wall and
 obstacle range/bearing from echo delay/level/ITD, builds a log-odds
 occupancy map, localizes an external sound source by 4-mic TDOA, and fuses
 acoustic 360° mapping with a forward lidar/sonar range sector and an IMU
@@ -45,6 +47,11 @@ quiet conditions; anechoic, open-field, motor-noise, and wind cases all
 collapse to insufficient data. Where it helps, hard limits (motor
 self-noise, Doppler, wind, single-mic ambiguity, multipath), and the
 offline multimodal state-vector interface: [docs/ROBOTICS.md](docs/ROBOTICS.md).
+All three surfaces (room instrument, robotics simulation, live mic) emit
+`acoustic-measurement/1` contract frames
+([docs/MEASUREMENT-CONTRACT.md](docs/MEASUREMENT-CONTRACT.md)) feeding the
+offline multimodal fusion through one adapter, proven end to end in CI by
+`web/integration.test.js`.
 
 ## Architecture
 

@@ -95,3 +95,70 @@ this state as JSON from the control rail.
 A C++ port of the estimator is future work; the C++ core in `cpp/` already
 carries the STFT, ring buffer, and confidence discipline the port would
 reuse. No flight-controller integration (MAVLink/ROS) is claimed.
+
+## Live phone mode — Ping my room
+
+The robotics page also connects to a real microphone, iPhone-first. One
+button, **Ping my room**: hold the phone up, tap it, move slowly. The
+speaker emits a short volume-capped chirp, the mic hears the echo, and
+matched-filter ranging (relative to the direct speaker-to-mic blast, so
+output latency cancels; direct leakage blanked by a minimum-range gate)
+reports distance to the strongest reflector ahead with confidence, or
+**Insufficient data** when no echo stands out. Repeated pings plus the
+movement trail (compass heading where permission allows, step detection
+from device motion, drag to correct pose) build the occupancy map over
+time; ranges from spread-out poses trilaterate a reflector by motion
+parallax. Camera stays off. The mic is never routed to the speakers, so
+there is no monitor path and no feedback howl; chirp gain is capped at
+25%.
+
+Mono honesty: a phone mic is one channel. **Range yes, instant bearing
+no** — bearing and map emerge from movement, and confidence is capped
+at 0.35 for mono. If the browser grants two or more channels (stereo
+USB interface, mic array on desktop Chrome), instant bearing from
+mic-pair TDOA switches on, front/back ambiguous, with the mic spacing
+entered in the panel for calibration.
+
+### Connecting a real USB mic array
+
+1. Plug the array in before opening the page (or reconnect after).
+2. Tap **Connect microphone** and grant permission. Device labels only
+   appear after permission in most browsers; the device picker then
+   lists real names.
+3. The panel reads back what the browser actually granted: channel
+   count, sample rate, device label, and whether echo cancellation /
+   noise suppression / auto gain stayed off. If the browser kept
+   processing on, the panel says so and confidence is capped — those
+   processors alter level and timing and must be off for measurement.
+4. Enter the physical mic spacing (cm) for the first pair; bearing
+   accuracy scales directly with spacing accuracy.
+5. Speak or clap off to one side: the bearing ray and readout should
+   track. Then **Chirp once** for echo range.
+
+Browser channel limits, plainly: Safari/iOS typically grants mono (the
+built-in mic) and may resample; Chrome on desktop can grant multi-channel
+USB devices when `channelCount` is requested as ideal with processing
+off, which is what this page requests. The granted-settings readout is
+the ground truth either way — the UI never claims an array the browser
+did not grant.
+
+### Shared contract and fusion
+
+Live measurements, simulation pulses, and room-instrument calibrations
+all emit `acoustic-measurement/1` contract frames
+([MEASUREMENT-CONTRACT.md](MEASUREMENT-CONTRACT.md)) and feed the offline
+multimodal perception fusion through one adapter, so ping ranges drive
+the map and the perception readout on the same screen from the same
+measurements. End-to-end integration is tested in CI
+(`web/integration.test.js`).
+
+### Verified vs unverified
+
+Verified headless: estimator math on synthetic fixtures (known delays,
+known reflector ranges, mono fallback, noise failure), channel
+negotiation logic with mocked devices, contract validation, fusion
+integration, and the live-mic UI states in Chromium with fake media
+devices. **Not verified until played on the device:** real iPhone
+speaker/mic echo ranging in a real room, iOS permission and orientation
+flows, real USB array channel grants, and compass/step accuracy while
+walking.

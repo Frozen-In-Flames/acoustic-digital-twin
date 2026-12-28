@@ -1,7 +1,18 @@
 import {
   mulberry32, OccupancyGrid, truthGrid, acousticPulse, lidarSweep,
   localizeExternalSource, fusePosePrior, toPerceptionState, clamp,
+  makeChirp,
 } from './robotics.js';
+import {
+  negotiateMicArray, channelStats, estimateLiveBearing, estimateEchoRange,
+  livePerceptionExport, PhonePingMapper, trilaterateReflector,
+  detectSteps, headingFromOrientation,
+} from './live-mic.js';
+import {
+  frameFromRoboticsPulse, frameFromLiveMic, toMultimodalFrame,
+  makeMeasurement,
+} from './measurement-contract.js';
+import { createPerceiver } from './vendor/offline-multimodal-perception/fusion.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('simCanvas');
@@ -48,6 +59,16 @@ let ringT = 1; // chirp ring animation 0..1
 let mapChangeRate = 0;
 let lastIou = null;
 const rng = mulberry32(20261228);
+// Live mic / phone-ping state (defined early; engine functions below).
+const live = {
+  stream: null, ctx: null, granted: null, devices: [],
+  buffers: [], writeIdx: 0, sr: 48000, stats: null, bearing: null,
+  echo: null, pinging: false, pingTimer: null, capture: null,
+  perceiver: createPerceiver(), perception: null,
+  mapper: new PhonePingMapper({ widthM: 12, heightM: 9 }),
+  spacingM: 0.15, headingRad: null, motionMags: [], lastContractFrame: null,
+  analysisTimer: null,
+};
 
 function resetWorld(name) {
   world = LAYOUTS[name];
@@ -61,6 +82,8 @@ function resetWorld(name) {
   poseEst = { ...drone };
   source = { x: world.width * 0.82, y: world.height * 0.84 };
   pulseCount = 0; lastPulse = null; lastLoc = null; lastIou = null;
+  live.mapper = new PhonePingMapper({ widthM: world.width, heightM: world.height });
+  live.mapper.moveTo(drone.x, drone.y);
   document.querySelectorAll('[data-layout]').forEach((b) =>
     b.classList.toggle('active', b.dataset.layout === name));
   runPulse();
@@ -119,11 +142,24 @@ function runPulse() {
     })
     : null;
   mapChangeRate = clamp(Math.abs(grid.occupiedFraction() - before) * 8, 0, 1);
+  // Robotics mode emits shared contract frames too (source: simulation),
+  // unless live-mic frames are flowing, which take precedence in export.
+  if (!live.stream) {
+    live.lastContractFrame = frameFromRoboticsPulse({
+      t: Date.now(), pulse: lastPulse, loc: lastLoc, pose: drone,
+    });
+  }
   lastIou = grid.iou(truthGrid(world, grid.cols, grid.rows));
   updateHud();
 }
 
 function stateLabel() {
+  if (live.pinging) {
+    const e = live.echo;
+    return [e?.available
+      ? `📍 Pinging my room — reflector ${e.rangeM.toFixed(2)} m ahead · confidence ${(e.confidence * 100).toFixed(0)}% · move slowly`
+      : '📍 Pinging my room — listening for an echo… move slowly', 'good'];
+  }
   const s = senses();
   if (!s.acoustic && !s.lidar) return ['No mapping sense on', 'warn'];
   if (lastPulse && lastPulse.state === 'insufficient' && !s.lidar) {
@@ -224,7 +260,7 @@ function draw() {
   const [dx, dy] = toPx(v, drone.x, drone.y);
   if (ringT < 1) {
     ctx.beginPath();
-    ctx.arc(dx, dy, ringT * 7 * scale, 0, 2 * Math.PI);
+    ctx.arc(dx, dy, Math.max(0, ringT * 7 * scale), 0, 2 * Math.PI);
     ctx.strokeStyle = `rgba(79,216,232,${0.55 * (1 - ringT)})`;
     ctx.lineWidth = 2 * dpr;
     ctx.stroke();
@@ -245,7 +281,7 @@ function draw() {
     ctx.beginPath();
     ctx.moveTo(dx, dy);
     const fov = 140 * Math.PI / 180;
-    ctx.arc(dx, dy, 3.2 * scale, -drone.heading - fov / 2, -drone.heading + fov / 2);
+    ctx.arc(dx, dy, Math.max(0, 3.2 * scale), -drone.heading - fov / 2, -drone.heading + fov / 2);
     ctx.closePath();
     ctx.fillStyle = 'rgba(95,214,138,0.07)';
     ctx.fill();
@@ -268,6 +304,7 @@ function draw() {
   ctx.beginPath(); ctx.arc(gx, gy, 12 * dpr, 0, 2 * Math.PI);
   ctx.strokeStyle = 'rgba(147,163,181,0.7)'; ctx.setLineDash([3 * dpr, 3 * dpr]);
   ctx.stroke(); ctx.setLineDash([]);
+  drawLiveOverlay(v, dpr, scale);
   // drone body + heading + rotors
   ctx.save();
   ctx.translate(dx, dy);
@@ -380,6 +417,17 @@ $('exportState').addEventListener('click', () => {
     acoustic: lastPulse && {
       state: lastPulse.state, confidence: lastPulse.confidence, snrDb: lastPulse.snrDb,
     },
+    contractFrame: live.lastContractFrame ?? null,
+    liveMic: live.granted ? livePerceptionExport({
+      granted: live.granted, bearing: live.bearing, echo: live.echo,
+      stats: live.stats, spacingM: live.spacingM,
+    }) : null,
+    phonePing: {
+      pings: live.mapper.pings, trail: live.mapper.trail,
+      steps: live.mapper.steps,
+      reflector: trilaterateReflector(live.mapper.pings,
+        { x0: 0, y0: 0, x1: world.width, y1: world.height }),
+    },
   }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -402,3 +450,383 @@ fetch('robotics-results.json')
 
 resetWorld('studio');
 requestAnimationFrame(frame);
+
+// ---------------------------------------------------------- live mic engine
+// Real input, honestly labeled. The mic is never routed to the speakers
+// (no monitor path = no feedback howl), chirp gain is capped, and the
+// estimator blanks the direct speaker-to-mic arrival window (minRange).
+function liveStatus(html, cls = '') {
+  const el = $('liveResult');
+  el.className = `result ${cls}`;
+  el.innerHTML = html;
+}
+
+function grantedSummary(g) {
+  const proc = Object.entries(g.processing)
+    .map(([k, v]) => `${k}=${v == null ? '?' : v ? 'ON' : 'off'}`).join(' · ');
+  return `<strong>${g.channels} channel${g.channels > 1 ? 's' : ''}</strong>`
+    + ` · ${g.sampleRate ?? live.sr} Hz · ${g.label || 'unlabeled device'}<br>${proc}`
+    + (g.warnings.length ? `<br>⚠ ${g.warnings.join('<br>⚠ ')}` : '')
+    + (g.isArray
+      ? '<br>Array granted: instant bearing from mic-pair TDOA is live.'
+      : '<br><strong>Mono granted: range yes, instant bearing no.</strong> '
+        + 'Bearing/map emerge from movement (Ping my room).');
+}
+
+async function connectLiveMic() {
+  if (live.stream) { disconnectLiveMic(); return false; }
+  liveStatus('Requesting microphone… (camera stays off)');
+  let res;
+  try {
+    res = await negotiateMicArray(navigator.mediaDevices, {
+      deviceId: $('micDevice').value || null, maxChannels: 8,
+    });
+  } catch (err) {
+    liveStatus(`Microphone not connected (${err.name || 'error'}: ${err.message}). `
+      + 'Permission denied or no mic; simulation keeps running, nothing recorded.', 'warn');
+    return false;
+  }
+  live.stream = res.stream;
+  live.granted = res.granted;
+  live.devices = res.devices;
+  const sel = $('micDevice');
+  sel.innerHTML = '<option value="">Default microphone</option>' + res.devices
+    .map((d) => `<option value="${d.deviceId}">${d.label || 'Microphone (label hidden until permission)'}</option>`)
+    .join('');
+  if (res.granted.deviceId) sel.value = res.granted.deviceId;
+
+  live.ctx = new (window.AudioContext || window.webkitAudioContext)();
+  await live.ctx.resume();
+  live.sr = live.ctx.sampleRate;
+  const source = live.ctx.createMediaStreamSource(live.stream);
+  source.channelCount = Math.max(1, res.granted.channels);
+  source.channelInterpretation = 'discrete';
+  const ringLen = Math.round(live.sr * 1.2);
+  live.buffers = Array.from({ length: res.granted.channels },
+    () => new Float32Array(ringLen));
+  live.writeIdx = 0;
+  const onFrames = (channelArrays) => {
+    const n = channelArrays[0]?.length ?? 0;
+    for (let c = 0; c < live.buffers.length; c++) {
+      const data = channelArrays[Math.min(c, channelArrays.length - 1)];
+      if (!data) continue;
+      for (let i = 0; i < n; i++) {
+        live.buffers[c][(live.writeIdx + i) % ringLen] = data[i];
+      }
+    }
+    live.writeIdx = (live.writeIdx + n) % ringLen;
+    if (live.capture) {
+      live.capture.chunks.push(channelArrays.map((a) => Float32Array.from(a)));
+    }
+  };
+  let workletOk = false;
+  try {
+    const code = `class LiveMicTap extends AudioWorkletProcessor {
+      process(inputs) {
+        const ch = inputs[0];
+        if (ch && ch.length && ch[0].length) {
+          this.port.postMessage(ch.map((c) => Float32Array.from(c)));
+        }
+        return true;
+      }
+    }
+    registerProcessor('live-mic-tap', LiveMicTap);`;
+    const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+    await live.ctx.audioWorklet.addModule(url);
+    URL.revokeObjectURL(url);
+    const node = new AudioWorkletNode(live.ctx, 'live-mic-tap', {
+      numberOfInputs: 1, numberOfOutputs: 0,
+      channelCount: Math.max(1, res.granted.channels),
+      channelInterpretation: 'discrete',
+    });
+    node.port.onmessage = (e) => onFrames(e.data);
+    source.connect(node);
+    workletOk = true;
+  } catch { workletOk = false; }
+  if (!workletOk) {
+    // Fallback tap (older Safari): ScriptProcessor, mic still never monitored.
+    const node = live.ctx.createScriptProcessor(2048,
+      Math.max(1, res.granted.channels), 1);
+    node.onaudioprocess = (e) => {
+      const chans = [];
+      for (let c = 0; c < e.inputBuffer.numberOfChannels; c++) {
+        chans.push(Float32Array.from(e.inputBuffer.getChannelData(c)));
+      }
+      onFrames(chans);
+    };
+    const mute = live.ctx.createGain();
+    mute.gain.value = 0;
+    source.connect(node); node.connect(mute); mute.connect(live.ctx.destination);
+  }
+  $('liveConnectBtn').textContent = 'Disconnect microphone';
+  $('liveConnectBtn').setAttribute('aria-pressed', 'true');
+  $('chirpOnceBtn').disabled = false;
+  liveStatus(`Live mic connected. ${grantedSummary(res.granted)}`,
+    res.granted.isArray ? 'good' : 'warn');
+  live.analysisTimer = setInterval(analyzeLiveFrame, 300);
+  analyzeLiveFrame();
+  return true;
+}
+
+function disconnectLiveMic() {
+  stopPinging();
+  clearInterval(live.analysisTimer);
+  live.stream?.getTracks().forEach((t) => t.stop());
+  live.ctx?.close().catch(() => {});
+  live.stream = null; live.ctx = null; live.granted = null;
+  live.stats = null; live.bearing = null;
+  $('liveConnectBtn').textContent = 'Connect microphone';
+  $('liveConnectBtn').setAttribute('aria-pressed', 'false');
+  $('chirpOnceBtn').disabled = true;
+  $('liveLevels').textContent = '';
+  liveStatus('Live mic disconnected. Simulation running; nothing is being recorded.');
+}
+
+function snapshotChannels(samples = 8192) {
+  return live.buffers.map((buf) => {
+    const out = new Float32Array(samples);
+    const start = (live.writeIdx - samples + buf.length * 2) % buf.length;
+    for (let i = 0; i < samples; i++) out[i] = buf[(start + i) % buf.length];
+    return out;
+  });
+}
+
+function analyzeLiveFrame() {
+  if (!live.stream) return;
+  live.spacingM = clamp(Number($('micSpacingCm').value || 15) / 100, 0.02, 1);
+  const chans = snapshotChannels(8192);
+  live.stats = channelStats(chans, live.sr);
+  live.bearing = estimateLiveBearing(chans, live.sr, {
+    spacingM: live.spacingM, confidenceCap: live.granted.confidenceCap,
+  });
+  $('liveLevels').innerHTML = live.stats.map((s, i) => {
+    const pct = clamp((s.rmsDbfs + 70) / 70, 0, 1) * 100;
+    const topBand = s.bands.reduce((a, b) => (b.db > a.db ? b : a), s.bands[0]);
+    return `ch${i} ${s.rmsDbfs.toFixed(0)} dBFS `
+      + `<span style="display:inline-block;width:90px;height:8px;background:#26303f;vertical-align:middle">`
+      + `<span style="display:block;height:8px;width:${pct.toFixed(0)}%;background:#4fd8e8"></span></span>`
+      + ` peak band ${topBand.hz} Hz`;
+  }).join('<br>')
+    + (live.bearing.available && live.bearing.state !== 'insufficient'
+      ? `<br>Bearing ${(live.bearing.bearingRad * 180 / Math.PI).toFixed(0)}° from ahead`
+        + ` (front/back ambiguous) · coherence ${live.bearing.coherence.toFixed(2)}`
+        + ` · confidence ${live.bearing.confidence.toFixed(2)} (${live.bearing.state})`
+      : live.bearing.available
+        ? `<br>Bearing insufficient data: coherence ${live.bearing.coherence.toFixed(2)}, `
+          + 'no directional sound stands out. Make a sound off to one side.'
+        : `<br>${live.bearing.reason}`);
+  feedPerception();
+}
+
+function feedPerception() {
+  const t = Date.now();
+  const frame = frameFromLiveMic({
+    t, granted: live.granted, bearing: live.bearing, echo: live.echo,
+    stats: live.stats, pose: live.mapper.pose,
+  });
+  frame.measurements.push(makeMeasurement({
+    t, modality: 'motion', kind: 'speed',
+    value: live.pinging ? 0.6 : 0,
+    confidence: live.echo?.confidence ?? 0.1, pose: live.mapper.pose,
+  }));
+  live.lastContractFrame = frame;
+  live.perception = live.perceiver.perceive(toMultimodalFrame(frame));
+  const p = live.perception;
+  $('perceptionReadout').textContent =
+    `Perception (live-mic through multimodal fusion): ${p.label} · `
+    + `confidence ${p.confidence.toFixed(2)} · lucidity ${p.lucidity.toFixed(2)} · `
+    + `arousal ${p.arousal.toFixed(2)} · audio ${p.modalities.audio.present ? 'present' : 'absent'}`
+    + (live.echo?.available
+      ? ` · nearest reflector ${live.echo.rangeM.toFixed(2)} m` : '');
+  $('liveInspect').innerHTML =
+    `Granted: ${live.granted ? `${live.granted.channels} ch, cap ${live.granted.confidenceCap}` : '—'}`
+    + ` · contract <code>acoustic-measurement/1</code>, source <code>live-mic</code>`
+    + ` · measurements this frame: ${frame.measurements.length}`
+    + ` · pings mapped: ${live.mapper.pings.length}, steps: ${live.mapper.steps}`
+    + `<br>Latest frame kinds: ${[...new Set(frame.measurements.map((m) => m.kind))].join(', ')}`;
+}
+
+// One speaker chirp + matched-filter echo range. Volume capped; the mic
+// path has no monitor gain to mute because it is never routed to output;
+// direct speaker-to-mic leakage is blanked by the estimator's min range.
+async function chirpOnce() {
+  if (!live.stream || !live.ctx) return null;
+  await live.ctx.resume();
+  const chirp = makeChirp({ sr: live.sr, f0: 1800, f1: 8500, durS: 0.025 });
+  const buffer = live.ctx.createBuffer(1, chirp.length, live.sr);
+  buffer.copyToChannel(chirp, 0);
+  const src = live.ctx.createBufferSource();
+  src.buffer = buffer;
+  const gain = live.ctx.createGain();
+  gain.gain.value = clamp(Number($('chirpVol').value || 0.12), 0, 0.25);
+  src.connect(gain); gain.connect(live.ctx.destination);
+  live.capture = { chunks: [] };
+  const startedAt = performance.now();
+  src.start();
+  await new Promise((r) => setTimeout(r, 480));
+  const chunks = live.capture.chunks;
+  live.capture = null;
+  const total = chunks.reduce((a, c) => a + (c[0]?.length ?? 0), 0);
+  const capture = new Float32Array(total);
+  let off = 0;
+  for (const c of chunks) { capture.set(c[0], off); off += c[0].length; }
+  const echo = estimateEchoRange(capture, live.sr, {
+    chirp, minRangeM: 0.35, confidenceCap: live.granted.confidenceCap,
+  });
+  live.echo = echo;
+  const ms = Math.round(performance.now() - startedAt);
+  if (echo.available) {
+    liveStatus(`Echo range: <strong>${echo.rangeM.toFixed(2)} m</strong> to nearest `
+      + `strong reflector · confidence ${echo.confidence.toFixed(2)} (${echo.state}) `
+      + `· echo/direct ${(echo.echoRatio * 100).toFixed(0)}% · ${ms} ms. `
+      + (live.granted.isArray
+        ? 'Array bearing is separate, above.'
+        : 'Range only — mono gives no instant bearing.'), 'good');
+  } else {
+    liveStatus(`<strong>Insufficient data.</strong> ${echo.reason} `
+      + 'Try facing a wall within a few metres, quieter room, volume up a little.', 'warn');
+  }
+  feedPerception();
+  updateHud();
+  return echo;
+}
+
+// Ping my room: repeated chirps while the phone moves. Heading from compass
+// where permission allows; steps from devicemotion; drag the avatar to
+// correct pose. Map + perception readout update from the same measurements.
+async function startPinging() {
+  if (!live.stream) {
+    const ok = await connectLiveMic();
+    if (!ok) return;
+  }
+  for (const Ev of [window.DeviceOrientationEvent, window.DeviceMotionEvent]) {
+    try { await Ev?.requestPermission?.(); } catch { /* denied: stated below */ }
+  }
+  live.pinging = true;
+  patrol = false;
+  $('patrolBtn').setAttribute('aria-pressed', 'false');
+  $('patrolBtn').textContent = '▶ Patrol';
+  $('pingRoomBtn').textContent = '■ Stop pinging';
+  $('pingRoomBtn').setAttribute('aria-pressed', 'true');
+  live.mapper.moveTo(drone.x, drone.y);
+  liveStatus('<strong>Pinging my room.</strong> Hold the phone up and move slowly. '
+    + 'Each chirp ranges the strongest reflector ahead; your trail builds the map. '
+    + 'Range yes, instant bearing no (mono) — movement creates the bearing.', 'good');
+  const loop = async () => {
+    if (!live.pinging) return;
+    if (live.headingRad != null) {
+      drone.heading = live.headingRad;
+      live.mapper.setHeading(live.headingRad);
+    } else {
+      live.mapper.setHeading(drone.heading);
+    }
+    live.mapper.moveTo(drone.x, drone.y);
+    const echo = await chirpOnce();
+    if (echo) {
+      const mapped = live.mapper.addPing(echo);
+      const refl = trilaterateReflector(live.mapper.pings,
+        { x0: 0, y0: 0, x1: world.width, y1: world.height });
+      if (mapped.mapped) {
+        $('simResult').textContent =
+          `Live ping mapped: reflector ${echo.rangeM.toFixed(2)} m ahead `
+          + `(confidence ${echo.confidence.toFixed(2)}). Pings: ${live.mapper.pings.length}, `
+          + `steps: ${live.mapper.steps}. `
+          + (refl.available
+            ? `Parallax fix: reflector at (${refl.x.toFixed(1)}, ${refl.y.toFixed(1)}) m, `
+              + `confidence ${refl.confidence.toFixed(2)}.`
+            : 'Keep moving: parallax fix needs pings from spread-out positions.');
+      }
+    }
+    if (live.pinging) live.pingTimer = setTimeout(loop, 650);
+  };
+  loop();
+}
+
+function stopPinging() {
+  live.pinging = false;
+  clearTimeout(live.pingTimer);
+  const btn = $('pingRoomBtn');
+  if (btn) {
+    btn.textContent = '📍 Ping my room';
+    btn.setAttribute('aria-pressed', 'false');
+  }
+}
+
+window.addEventListener('deviceorientation', (e) => {
+  const h = headingFromOrientation(e);
+  if (h != null) live.headingRad = h;
+});
+window.addEventListener('devicemotion', (e) => {
+  const a = e.accelerationIncludingGravity;
+  if (!a || !live.pinging) return;
+  live.motionMags.push(Math.hypot(a.x ?? 0, a.y ?? 0, a.z ?? 0));
+  if (live.motionMags.length > 600) live.motionMags.splice(0, 300);
+  const steps = detectSteps(live.motionMags);
+  while (live.mapper.steps < steps) {
+    live.mapper.setHeading(live.headingRad ?? drone.heading);
+    live.mapper.step(0.6);
+    drone.x = live.mapper.pose.x;
+    drone.y = live.mapper.pose.y;
+  }
+});
+
+function drawLiveOverlay(v, dpr, scale) {
+  const mapper = live.mapper;
+  // phone-ping occupancy overlay (distinct from simulation map)
+  for (let r = 0; r < mapper.grid.rows; r++) {
+    for (let c = 0; c < mapper.grid.cols; c++) {
+      const i = r * mapper.grid.cols + c;
+      if (!mapper.grid.observed[i]) continue;
+      const p = mapper.grid.probability(i);
+      if (p <= 0.5) continue;
+      const [x, y] = toPx(v, c * mapper.grid.cellM, (r + 1) * mapper.grid.cellM);
+      ctx.fillStyle = `rgba(95,214,138,${0.2 + 0.6 * p})`;
+      ctx.fillRect(x, y, mapper.grid.cellM * scale + 1, mapper.grid.cellM * scale + 1);
+    }
+  }
+  // movement trail
+  if (mapper.trail.length > 1) {
+    ctx.beginPath();
+    mapper.trail.forEach((pose, i) => {
+      const [x, y] = toPx(v, pose.x, pose.y);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = 'rgba(95,214,138,0.8)';
+    ctx.lineWidth = 2 * dpr;
+    ctx.stroke();
+  }
+  const [dx, dy] = toPx(v, drone.x, drone.y);
+  // live bearing ray (array only)
+  if (live.bearing?.available && live.bearing.state !== 'insufficient') {
+    const ang = drone.heading + live.bearing.bearingRad;
+    const [ex, ey] = toPx(v,
+      drone.x + Math.cos(ang) * 4, drone.y + Math.sin(ang) * 4);
+    ctx.beginPath(); ctx.moveTo(dx, dy); ctx.lineTo(ex, ey);
+    ctx.strokeStyle = 'rgba(95,214,138,0.9)';
+    ctx.lineWidth = 2.5 * dpr;
+    ctx.stroke();
+  }
+  // latest ping ray + reflector
+  if (live.echo?.available) {
+    const ang = live.headingRad ?? drone.heading;
+    const rx = drone.x + Math.cos(ang) * live.echo.rangeM;
+    const ry = drone.y + Math.sin(ang) * live.echo.rangeM;
+    const [ex, ey] = toPx(v, rx, ry);
+    ctx.beginPath(); ctx.moveTo(dx, dy); ctx.lineTo(ex, ey);
+    ctx.strokeStyle = 'rgba(95,214,138,0.55)';
+    ctx.setLineDash([6 * dpr, 4 * dpr]);
+    ctx.stroke(); ctx.setLineDash([]);
+    ctx.beginPath(); ctx.arc(ex, ey, 6 * dpr, 0, 2 * Math.PI);
+    ctx.fillStyle = '#5fd68a'; ctx.fill();
+  }
+}
+
+$('liveConnectBtn').addEventListener('click', connectLiveMic);
+$('chirpOnceBtn').addEventListener('click', chirpOnce);
+$('pingRoomBtn').addEventListener('click', () => {
+  if (live.pinging) stopPinging(); else startPinging();
+});
+$('chirpVol').addEventListener('input', () => {
+  $('chirpVolOut').textContent = `${Math.round(Number($('chirpVol').value) * 100)}%`;
+});
+$('chirpVolOut').textContent = '12%';

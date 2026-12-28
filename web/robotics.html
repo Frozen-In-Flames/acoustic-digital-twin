@@ -4,15 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Acoustic Digital Twin — Robotics acoustic perception (simulation)</title>
-<meta name="description" content="Playable simulation of drone/robot acoustic perception: chirp echoes, occupancy mapping, microphone-array source localization, acoustic + lidar + IMU fusion, honest confidence. Simulation only, no flight hardware.">
+<meta name="description" content="Drone/robot acoustic perception: playable simulation plus live phone mode. Ping my room: phone speaker chirps, phone mic hears echoes, movement builds the map. Mono honestly labeled; no flight hardware.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230b0e12'/%3E%3Ccircle cx='8' cy='8' r='2.4' fill='%234fd8e8'/%3E%3Ccircle cx='8' cy='8' r='5.5' fill='none' stroke='%23ffb454'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=20261228-live">
 </head>
 <body>
 <header class="topbar">
   <div class="brand">
     <h1>Acoustic Digital Twin</h1>
-    <p>Robotics acoustic perception · simulation only · no drone, no flight hardware</p>
+    <p>Robotics acoustic perception · simulation + live phone ping · no flight hardware</p>
   </div>
   <nav class="modeNav" aria-label="Mode">
     <a href="index.html">Room instrument</a>
@@ -28,12 +28,39 @@
     <div class="stageHud">
       <button id="patrolBtn" class="play" aria-pressed="true">⏸ Patrol</button>
       <button id="pulseBtn">Pulse now</button>
+      <button id="pingRoomBtn" class="play" aria-pressed="false">📍 Ping my room</button>
       <div class="readout" id="readout">—</div>
     </div>
     <div class="legend"><span class="dot lis"></span>Drone <span class="dot src"></span>Sound source <span class="swatch"></span>Estimated map</div>
   </section>
 
   <aside class="rail" aria-label="Controls">
+    <section class="panel" id="livePanel">
+      <h2>Ping my room — this phone</h2>
+      <p class="note"><strong>Hold the phone up, tap Ping my room, then move slowly.</strong>
+      The speaker chirps, the mic hears the echo, and each ping measures the
+      distance to the strongest reflector ahead. Walk and turn: your trail
+      plus repeated ranges build the map. Camera stays off.</p>
+      <p class="note">Mono phone mic, honestly: <strong>range yes, instant bearing no</strong> —
+      bearing and map emerge from movement. A stereo/USB array, if the browser
+      grants one, adds instant bearing.</p>
+      <div class="btnGrid">
+        <button id="liveConnectBtn" aria-pressed="false">Connect microphone</button>
+        <button id="chirpOnceBtn" disabled>Chirp once (echo range)</button>
+      </div>
+      <label class="row">Chirp volume (capped, hearing-safe) <output id="chirpVolOut"></output>
+        <input id="chirpVol" type="range" min="0" max="0.25" step="0.01" value="0.12">
+      </label>
+      <label class="row">Mic spacing for array bearing (cm)
+        <input id="micSpacingCm" type="number" min="2" max="100" step="1" value="15">
+      </label>
+      <label class="row">Audio input device
+        <select id="micDevice"><option value="">Default microphone</option></select>
+      </label>
+      <div id="liveResult" class="result" role="status">Live mic not connected. Simulation is running; nothing is being recorded.</div>
+      <div id="liveLevels" class="note" aria-label="Per-channel levels"></div>
+      <div id="perceptionReadout" class="result" role="status">Perception state: simulation only. Connect the mic or ping to feed live measurements through the same fusion.</div>
+    </section>
     <section class="panel">
       <h2>Senses</h2>
       <p class="note">Toggle senses and watch what each one can and cannot see. Acoustic hears 360° but soft surfaces return weak echoes; the range channel is precise in a forward sector and blind to the glass-like panel; the IMU prior steadies pose.</p>
@@ -69,7 +96,7 @@
         <button id="resetMap">Reset map</button>
         <button id="exportState">Export perception state (.json)</button>
       </div>
-      <div id="simResult" class="result" role="status">Simulation running. No real drone, microphone array, or flight hardware is connected.</div>
+      <div id="simResult" class="result" role="status">Simulation running. Live phone ping is separate and labeled; no drone or flight hardware is connected.</div>
     </section>
   </aside>
 </main>
@@ -96,6 +123,8 @@
       <div id="liveStats" class="note">—</div>
       <h3>Latest echoes</h3>
       <table id="echoTable"><thead><tr><th>Bearing</th><th>Range</th><th>SNR</th><th>Conf</th></tr></thead><tbody></tbody></table>
+      <h3>Live mic + measurement contract</h3>
+      <div id="liveInspect" class="note">No live measurements yet. Contract: <code>acoustic-measurement/1</code> (docs/MEASUREMENT-CONTRACT.md). Live frames feed the offline multimodal fusion through the adapter in <code>web/measurement-contract.js</code>.</div>
       <h3>Evaluation summary (seeded, synthetic)</h3>
       <div id="evalSummary" class="note">Loading eval summary…</div>
       <p class="note">Full tables: <code>eval/ROBOTICS-RESULTS.md</code> in the repo. Reproduce with <code>node eval/robotics-eval.mjs --seed 20261228</code>. Synthetic-world numbers, not real-room or real-drone validation.</p>
@@ -103,7 +132,7 @@
   </div>
 </section>
 
-<footer class="foot">Simulation only · vanilla JS · estimator unit-tested (<code>node --test</code>) · no runtime CDN</footer>
-<script type="module" src="robotics-app.js"></script>
+<footer class="foot">Simulation + live phone ping (labeled) · vanilla JS · estimator unit-tested (<code>node --test</code>) · no runtime CDN · real iPhone mic/array unverified until played on device</footer>
+<script type="module" src="robotics-app.js?v=20261228-live"></script>
 </body>
 </html>
