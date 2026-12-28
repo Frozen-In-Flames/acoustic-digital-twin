@@ -2,6 +2,7 @@ name: Native (unsigned)
 # Unsigned builds only: no signing credentials in CI, nothing submitted.
 # Signed TestFlight / Play builds are account-holder steps (docs/NATIVE.md).
 on:
+  workflow_dispatch:
   push:
     paths: ['native/**', 'web/**', '.github/workflows/native.yml']
   pull_request:

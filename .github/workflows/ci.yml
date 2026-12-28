@@ -1,5 +1,5 @@
 name: CI
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 jobs:
   cpp:
     strategy:
@@ -15,6 +15,48 @@ jobs:
         run: cmake --build cpp/build --config Release -j 4
       - name: Test
         run: ctest --test-dir cpp/build -C Release --output-on-failure
+  plugin:
+    # Compile proof only for the JUCE VST3 + Standalone wrapper.
+    # The plugin target stays OFF by default in cpp/CMakeLists.txt
+    # (JUCE 8 is AGPLv3/commercial dual-licensed; the core is Apache-2.0).
+    # DAW load and audible behaviour remain UNVERIFIED: no host is run here.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install JUCE Linux dependencies (X11, ALSA, FreeType, GL)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libx11-dev libxext-dev libxinerama-dev \
+            libxrandr-dev libxcursor-dev libxcomposite-dev \
+            libfreetype6-dev libfontconfig1-dev libgl1-mesa-dev \
+            libcurl4-openssl-dev
+      - name: Cache JUCE FetchContent checkout
+        uses: actions/cache@v4
+        with:
+          path: cpp/build-plugin/_deps
+          key: juce-8.0.15-${{ runner.os }}
+      - name: Configure (plugin ON for this job only)
+        run: >
+          cmake -S cpp -B cpp/build-plugin -DCMAKE_BUILD_TYPE=Release
+          -DACOUSTIC_TWIN_BUILD_PLUGIN=ON -DACOUSTIC_TWIN_BUILD_TESTS=OFF
+      - name: Build VST3 and Standalone
+        run: >
+          cmake --build cpp/build-plugin --config Release -j 4
+          --target AcousticTwinPlugin_VST3 AcousticTwinPlugin_Standalone
+      - name: Verify plugin artifacts exist
+        run: |
+          find cpp/build-plugin -path '*Acoustic Digital Twin.vst3*' -print
+          find cpp/build-plugin -name 'Acoustic Digital Twin' -type f -print
+          test -n "$(find cpp/build-plugin -name '*.vst3' -print -quit)"
+          test -n "$(find cpp/build-plugin -name 'Acoustic Digital Twin' -type f -print -quit)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: acoustic-twin-plugin-linux-unsigned
+          path: |
+            cpp/build-plugin/**/Acoustic Digital Twin.vst3/**
+            cpp/build-plugin/**/Acoustic Digital Twin
+          if-no-files-found: error
   eval:
     runs-on: ubuntu-latest
     steps:

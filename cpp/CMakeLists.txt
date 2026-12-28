@@ -8,7 +8,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 option(ACOUSTIC_TWIN_WITH_ONNX "Compile ONNX backend skeleton" OFF)
-option(ACOUSTIC_TWIN_BUILD_PLUGIN "Build JUCE plugin (GPLv3/commercial JUCE; OFF by default)" OFF)
+option(ACOUSTIC_TWIN_BUILD_PLUGIN "Build JUCE plugin (AGPLv3/commercial JUCE; OFF by default)" OFF)
 option(ACOUSTIC_TWIN_BUILD_TESTS "Build tests" ON)
 
 # Core: Apache-2.0, no external dependencies, no runtime downloads.
@@ -45,7 +45,7 @@ if(ACOUSTIC_TWIN_BUILD_TESTS)
 endif()
 
 # Plugin: OFF by default. JUCE 8.0.15 via FetchContent (same pattern as
-# frozen-in-flames-plugin). JUCE is GPLv3/commercial dual-licensed; the
+# frozen-in-flames-plugin). JUCE is AGPLv3/commercial dual-licensed; the
 # plugin target inherits that choice, the core above does not.
 if(ACOUSTIC_TWIN_BUILD_PLUGIN)
   include(FetchContent)

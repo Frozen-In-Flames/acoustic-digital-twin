@@ -125,6 +125,15 @@ class TestEstimator(unittest.TestCase):
                                     for v in est["rt60_bands_s"][2:5]]))
         self.assertLess(abs(est_mid - gt_mid), 0.45)
 
+    def test_blind_variant_reported(self):
+        # noise-floor-compensated envelope is tried first and labelled
+        exc = signals.speech_like(4.0, seed=7)
+        rec = signals.render(exc, self.room_ir.ir_stereo, snr_db=10, seed=3)
+        est = estimator.estimate(rec, rooms.SR, kind="speech")
+        self.assertEqual(est["status"], "ok")
+        self.assertIn(est["diagnostics"]["blind_variant"],
+                      ("noise_floor_compensated", "raw"))
+
     def test_silence_and_noise_insufficient(self):
         rec = signals.render(signals.silence(3.0), self.room_ir.ir_stereo)
         est = estimator.estimate(rec, rooms.SR, kind="silence")

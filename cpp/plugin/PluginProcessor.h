@@ -1,7 +1,7 @@
 #pragma once
 // Plugin skeleton wrapping HybridEngine. DAW load and audible behaviour
 // are UNVERIFIED until tested in a host; see README-cpp.md license
-// boundary (JUCE is GPLv3/commercial dual-licensed; core is Apache-2.0).
+// boundary (JUCE is AGPLv3/commercial dual-licensed; core is Apache-2.0).
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "acoustic_twin/engine.hpp"
 class AcousticTwinProcessor : public juce::AudioProcessor {

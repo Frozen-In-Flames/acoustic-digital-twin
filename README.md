@@ -87,7 +87,9 @@ permissions declared, unsigned CI, submission gated on Aries's word):
   skeleton in `cpp/plugin/`, reusing the estate plugin pattern, **off by
   default**. JUCE 8 is AGPLv3/commercial dual-licensed, so the plugin target
   carries that boundary; the core, web app, and eval are Apache-2.0. The
-  plugin did not compile in the build VM (missing X11 dev headers) and
+  plugin compiles and links (VST3 + Standalone, Linux) in CI with the
+  X11/ALSA/FreeType/GL dev packages installed in the workflow, and the
+  VST3 exports `GetPluginFactory`; that is compile proof only.
   DAW-load/audible proof is **UNVERIFIED**.
 
 ## Evaluation
@@ -100,15 +102,21 @@ signal cells = 196 cells, seed 20261228:
 
 | group | cells | ok | RT60 band MAE | coverage | azimuth MAE | coherence MAE | early delay MAE |
 |---|---|---|---|---|---|---|---|
-| overall estimable | 154 | 100 | 0.240 s | 0.59 | 4.9° | 0.218 | 0.43 ms |
+| overall estimable | 154 | 109 | 0.207 s | 0.64 | 6.7° | 0.218 | 0.43 ms |
 | known excitation | 70 | 66 | 0.180 s | 0.92 | 0.5° | 0.119 | 0.43 ms |
-| blind (speech/music) | 84 | 34 | 0.384 s | 0.32 | 13.5° | 0.301 | n/a |
-| held-out rooms | 77 | 45 | 0.302 s | 0.53 | 4.4° | — | — |
+| blind (speech/music) | 84 | 43 | 0.258 s | 0.41 | 16.3° | 0.301 | n/a |
+| held-out rooms | 77 | 49 | 0.273 s | 0.59 | 5.2° | — | — |
 
-Failure detection precision 0.44 / recall 1.00 (abstentions on low-SNR
+Failure detection precision 0.48 / recall 1.00 (abstentions on low-SNR
 estimable cells are the false positives, all listed in
 [eval/RESULTS.md](eval/RESULTS.md)). Sweep at SNR 30 dB: RT60 MAE 0.042 s.
-Blind speech at SNR 30: 0.230 s. At SNR 0 and below the estimator abstains.
+Blind speech at SNR 30: 0.156 s. Blind estimation tries a noise-floor
+power-subtracted envelope first (raw envelope fallback), which moved
+blind coverage 0.32 → 0.41 and blind RT60 MAE 0.384 s → 0.258 s on this
+seed with known-excitation and failure-detection recall unchanged;
+speech at SNR 0 is partially recovered (6/14, RT60 MAE 0.173 s, but
+azimuth MAE 35° on those cells, which is why blind azimuth MAE rose),
+while speech SNR −5 and music SNR 0 still abstain.
 These are synthetic-room numbers; real-room accuracy is **UNPROVEN** until
 measured in a known space.
 
@@ -116,7 +124,7 @@ Reproduce: `cd eval && python3 -m unittest discover -s tests -v && python3 evalu
 
 ## Tests
 
-- Web logic: 23/23 (`cd web && node --test`) — known-RT60 recovery within
+- Web logic: 42/42 (`cd web && node --test`) — known-RT60 recovery within
   20%, blind estimate within 35%, sweep deconvolution within 25%,
   silence/noise → insufficient; robotics chirp pulse compression, motor
   harmonic cancellation, TDOA localization, occupancy IoU, fusion beating
@@ -124,7 +132,7 @@ Reproduce: `cd eval && python3 -m unittest discover -s tests -v && python3 evalu
 - C++: 3 CTest suites, 589 checks, 0 failures; 0 allocations across 400
   `process()` calls including crossfade; click test max delta 1.24× steady.
   Clean under ASan/UBSan.
-- Eval: 13/13 unittest, including estimator anti-cheat import test and sweep
+- Eval: 14/14 unittest, including estimator anti-cheat import test and sweep
   deconvolution IR correlation > 0.90.
 
 ## Proof

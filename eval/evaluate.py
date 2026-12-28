@@ -289,12 +289,16 @@ def write_results(result, out_dir: Path):
       "dimensions, absorption, positions, or the true IR (estimator.py "
       "imports nothing from the generator). Known excitation: regularised "
       "spectral deconvolution, early peak picking, Schroeder band RT60, "
-      "GCC-PHAT ITD azimuth. Blind: decay-segment RT60 with confidence, "
+      "GCC-PHAT ITD azimuth. Blind: decay-segment RT60 with confidence "
+      "(noise-floor power-subtracted envelope first, raw envelope as "
+      "fallback; segments gated >= 8 dB above the raw floor), "
       "onset-window ITD azimuth, no blind early reflections (labelled). "
       "RT60 scored against RT60 measured from the generated IR; Sabine "
-      "reported alongside. No estimator threshold was fitted on these "
-      "rooms (all hand-set a priori), so train/held-out is reported for "
-      "transparency, not as a fitted-generalisation claim.")
+      "reported alongside. No estimator threshold was numerically fitted "
+      "on these rooms (all hand-set; the compensated blind variant was "
+      "added after the first seeded run exposed low-SNR abstention, "
+      "before/after in the repo README), so train/held-out is reported "
+      "for transparency, not as a fitted-generalisation claim.")
     A("")
     A("## Rooms (ground truth)")
     A("")
@@ -383,9 +387,12 @@ def write_results(result, out_dir: Path):
     A("")
     A("Known breakage modes (mechanisms, not excuses):")
     A("")
-    A("- Low SNR (speech SNR 0 / -5 dB, music SNR 0): additive pink noise "
+    A("- Low SNR (speech SNR -5 dB, music SNR 0; speech SNR 0 partially "
+      "recovered by noise-floor power subtraction): additive pink noise "
       "fills the pauses, decay segments vanish or flatten; the estimator "
-      "abstains or overestimates RT60. This is the dominant failure mode.")
+      "abstains. Blind azimuth on the recovered SNR 0 speech cells is "
+      "poor (see per-cell table) even where RT60 is usable. This remains "
+      "the dominant failure mode.")
     A("- Speech/music blind RT60 fits the source envelope decay as well as "
       "the room decay (note/burst decay adds slope), biasing RT60, "
       "typically upward for sustained music and in bands where the source "

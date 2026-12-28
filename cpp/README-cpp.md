@@ -42,9 +42,9 @@ Technical copy only; unproven items are labeled.
 
 ## License boundary
 The core, CLI, tests and docs in `cpp/` are Apache-2.0. JUCE is
-GPLv3/commercial dual-licensed: enabling `ACOUSTIC_TWIN_BUILD_PLUGIN`
+AGPLv3/commercial dual-licensed: enabling `ACOUSTIC_TWIN_BUILD_PLUGIN`
 pulls JUCE into the plugin target only, and distributing that plugin
-requires choosing the GPLv3 terms or a commercial JUCE licence. The
+requires choosing the AGPLv3 terms or a commercial JUCE licence. The
 core library does not depend on JUCE and keeps its Apache-2.0 terms
 either way.
 
@@ -90,11 +90,11 @@ cpp/build/acoustic-twin bench
 5. Placeholder estimator replaced (see above).
 
 ## Honest limits / UNVERIFIED
-- Plugin: build attempted on this VM and blocked at JUCE's `juceaide`
-  by missing X11 development headers (`X11/extensions/Xrandr.h`);
-  package lists on the VM are stale so the headers could not be
-  installed in-session. Plugin code is therefore UNCOMPILED here, and
-  DAW load / audible behaviour are UNVERIFIED regardless.
+- Plugin: compiles and links on Linux (VST3 + Standalone) once the
+  X11/ALSA/FreeType/GL dev packages are installed; CI does this in the
+  `plugin` job (`.github/workflows/ci.yml`, target still OFF by
+  default) and uploads the unsigned artifacts. Compile proof only:
+  DAW load / audible behaviour are UNVERIFIED.
 - ONNX: skeleton only; no model, no weights, session creation not
   implemented.
 - Estimator accuracy is proven only on the synthetic shoebox above;

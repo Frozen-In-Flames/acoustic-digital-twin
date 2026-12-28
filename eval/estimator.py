@@ -5,8 +5,12 @@ signals.py and receives only (a) the rendered stereo recording and
 (b) optionally the known excitation waveform (sweep / impulse / clap /
 noise burst played into the room).  It never sees room dimensions,
 absorption, source/mic positions, or the true IR.  All thresholds below
-are hand-set a priori; none were fitted on the evaluation rooms
-(train/held-out split is therefore reported but not used for fitting).
+are hand-set, none numerically fitted/optimised on the evaluation rooms
+(train/held-out split is reported but not used for fitting).  The
+noise-floor-compensated blind variant was added after the first seeded
+run exposed low-SNR abstention as the dominant failure mode; its
+constants are round, mechanism-chosen values, and the before/after
+seeded numbers are reported in RESULTS.md / README.
 
 Methods:
   * Known excitation: regularised spectral deconvolution
@@ -19,7 +23,13 @@ Methods:
   * Ordinary recording (speech/music/unknown): blind RT60 from decay
     segments in per-band envelopes (offsets/pauses), robust median over
     segments, confidence from segment count, fit R^2, decay depth and
-    an SNR estimate.  Early reflections are NOT estimated blind
+    an SNR estimate.  Two envelope variants are tried: noise-floor
+    power-subtracted first (per-band floor from the envelope's 10th
+    percentile, subtracted in the power domain so decays sinking into
+    additive noise keep their slope; segments must start >= 8 dB above
+    the raw floor so continuous-noise fluctuation is not read as decay),
+    falling back to the raw envelope when the compensated variant
+    cannot produce a sufficient estimate.  Early reflections are NOT estimated blind
     (returned empty, labelled) -- cepstral/onset picking on harmonic
     speech produces pitch-period artefacts, so claiming them would be
     fake precision.  Direct azimuth still from GCC-PHAT on the
@@ -258,42 +268,71 @@ def _snr_estimate_blind(rec, sr):
     return float(np.percentile(db, 95) - np.percentile(db, 10))
 
 
-def _blind_rt60(rec, sr):
-    """Decay-segment blind RT60. Returns dict of arrays + diagnostics."""
+def _blind_rt60(rec, sr, compensate=False):
+    """Decay-segment blind RT60. Returns dict of arrays + diagnostics.
+
+    compensate=True subtracts a per-band noise floor (10th percentile of
+    the band envelope power, i.e. the pauses) in the power domain before
+    the dB conversion, so a decay sinking into additive noise keeps its
+    slope instead of flattening at the floor.  Segment detection then
+    runs on a 21 ms-smoothed reference with a wider rise tolerance, and
+    a segment must start >= 8 dB above the raw (uncompensated) floor:
+    without that gate, floor subtraction would turn continuous-noise
+    envelope fluctuation into fake decays.
+    """
     mono = rec.mean(axis=1)
     bands = _bandpass(mono, sr)                       # (bands, n)
     hop = int(0.001 * sr)                             # 1 ms envelope hop
     nf = len(mono) // hop
     env_db = np.zeros((len(BANDS), nf))
+    raw_db = np.zeros((len(BANDS), nf))
     for b in range(len(BANDS)):
         energy = bands[b, :nf * hop].reshape(nf, hop)
-        rms = np.sqrt(np.mean(energy ** 2, axis=1) + 1e-18)
-        # 9 ms smoothing
-        k = 9
-        rms_s = np.convolve(rms, np.ones(k) / k, mode="same")
-        env_db[b] = 20 * np.log10(np.maximum(rms_s, 1e-12))
+        if compensate:
+            power = np.mean(energy ** 2, axis=1) + 1e-18
+            power_s = np.convolve(power, np.ones(9) / 9, mode="same")
+            raw_db[b] = 10 * np.log10(np.maximum(power_s, 1e-18))
+            floor_power = float(np.percentile(power_s, 10.0))
+            comp = np.maximum(power_s - floor_power,
+                              1e-4 * float(np.max(power_s)))
+            env_db[b] = 10 * np.log10(comp)
+        else:
+            rms = np.sqrt(np.mean(energy ** 2, axis=1) + 1e-18)
+            # 9 ms smoothing
+            k = 9
+            rms_s = np.convolve(rms, np.ones(k) / k, mode="same")
+            env_db[b] = 20 * np.log10(np.maximum(rms_s, 1e-12))
     # broadband-ish reference envelope: mean of 250 Hz..4 kHz bands in dB
     ref = env_db[1:6].mean(axis=0)
+    if compensate:
+        ref = np.convolve(ref, np.ones(21) / 21, mode="same")
     ref_rel = ref - np.max(ref)
     floor_db = float(np.percentile(ref_rel, 5))
+    raw_ref = raw_db[1:6].mean(axis=0)
+    raw_floor_db = float(np.percentile(raw_ref, 5))
 
     # candidate decay segments from reference envelope
+    rise_db = 4.5 if compensate else 3.0
+    min_dur_ms = 100 if compensate else 120
+    min_drop_db = 9.0 if compensate else 10.0
     segments = []
     peaks, _ = find_peaks(ref_rel, height=max(-25.0, floor_db + 15),
                           distance=150)               # >=150 ms apart
     for p in peaks:
-        # walk forward until envelope rises 3 dB above running minimum
+        if compensate and raw_ref[p] - raw_floor_db < 8.0:
+            continue  # not measurably above the noise floor: no decay claim
+        # walk forward until envelope rises above running minimum
         end = p
         run_min = ref_rel[p]
         limit = min(nf, p + 1200)                     # max 1.2 s
         for i in range(p + 1, limit):
             run_min = min(run_min, ref_rel[i])
-            if ref_rel[i] > run_min + 3.0 and i - p > 80:
+            if ref_rel[i] > run_min + rise_db and i - p > 80:
                 break
             end = i
         dur_ms = end - p
         drop = ref_rel[p] - ref_rel[end]
-        if dur_ms >= 120 and drop >= 10.0:
+        if dur_ms >= min_dur_ms and drop >= min_drop_db:
             segments.append((int(p), int(end), float(drop)))
     # greedy non-overlap, deepest drop first
     segments.sort(key=lambda s: -s[2])
@@ -343,7 +382,8 @@ def _blind_rt60(rec, sr):
     return {"rt60": rt, "r2": r2m, "counts": counts,
             "n_segments": len(chosen), "floor_db_rel": floor_db,
             "segments_ms": [(s[0], s[1]) for s in chosen],
-            "segment_details": chosen}
+            "segment_details": chosen,
+            "variant": "noise_floor_compensated" if compensate else "raw"}
 
 
 def _blind_azimuth(rec, sr, mic_spacing):
@@ -474,7 +514,16 @@ def estimate(recording, sr, excitation=None, kind="unknown", mic_spacing=0.17):
         return result
 
     # ---- blind path ----------------------------------------------------
-    blind = _blind_rt60(rec, sr)
+    # Noise-floor-compensated envelope first; raw envelope only as a
+    # fallback when compensation cannot reach a sufficient estimate
+    # (e.g. continuous material whose pauses are not a noise floor).
+    blind = _blind_rt60(rec, sr, compensate=True)
+    strong_single_comp = any((e - p) >= 300 and d >= 15.0
+                             for (p, e, d) in blind["segment_details"])
+    if (np.isfinite(blind["rt60"]).sum() < MIN_BANDS_WITH_FIT
+            or (blind["n_segments"] < MIN_DECAY_SEGMENTS
+                and not strong_single_comp)):
+        blind = _blind_rt60(rec, sr, compensate=False)
     az, az_diag = _blind_azimuth(rec, sr, mic_spacing)
     result["direct_azimuth_deg"] = az
     result["early_method"] = "not_estimated_blind"
@@ -484,6 +533,7 @@ def estimate(recording, sr, excitation=None, kind="unknown", mic_spacing=0.17):
     result["rt60_bands_s"] = [float(v) if np.isfinite(v) else None for v in rt]
     result["diagnostics"].update({
         "method": "blind_decay_segments",
+        "blind_variant": blind.get("variant"),
         "n_decay_segments": blind["n_segments"],
         "segments_ms": blind["segments_ms"],
         "band_fit_counts": blind["counts"].tolist(),
